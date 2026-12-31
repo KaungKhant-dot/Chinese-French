@@ -3,7 +3,8 @@
 A minimalist, mobile-first language learning web app for dedicated learners progressing from **A1** to **Daily Speaker** in **Chinese** and **French**.
 
 ## Live App
-- **Deployment:** _Pending Vercel deployment link_
+- **Production URL:** [https://chinese-french-app.vercel.app](https://chinese-french-app.vercel.app)
+- **Repository:** [https://github.com/KaungKhant-dot/Chinese-French](https://github.com/KaungKhant-dot/Chinese-French)
 
 ## Tech Stack
 - **Framework:** Next.js (App Router) + TypeScript
