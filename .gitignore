@@ -1,0 +1,23 @@
+# Dependencies
+/node_modules
+
+# Next.js build output
+/.next/
+/out/
+
+# Environment variables (strictly server-side secrets — NEVER commit)
+.env
+.env.*
+.env*.local
+!.env.example
+
+# Deployment CLI local state
+.vercel
+.netlify
+
+# Debug & OS files
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts
