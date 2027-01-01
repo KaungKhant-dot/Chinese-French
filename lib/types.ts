@@ -13,8 +13,12 @@ export interface User {
 export interface Flashcard {
   prompt: string;
   answer: string;
+  pinyin?: string;
+  pronunciation?: string;
   hint?: string;
+  tip?: string;
   options?: string[];
+  acceptedAnswers?: string[];
   wordOrPhrase: string;
   errorType: string;
 }
@@ -49,9 +53,9 @@ function asNonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * Normalizes flexible flashcards JSONB shapes into a consistent Flashcard array.
- * Supports common keys such as question/prompt/front/word/phrase/chinese/french
- * and answer/correct_answer/back/translation/meaning/english + optional options/choices.
+ * Normalizes flexible flashcards JSONB shapes into a consistent Flashcard array
+ * supporting both Learn Mode (target answer, pinyin/pronunciation, English prompt, 1-sentence tip)
+ * and Quiz Mode (options or text/voice input + accepted_answers).
  */
 export function normalizeFlashcards(raw: unknown): Flashcard[] {
   let parsed: unknown = raw;
@@ -84,29 +88,36 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
       ?.map((opt) => String(opt).trim())
       .filter((opt) => opt.length > 0);
 
+    const rawAccepted = Array.isArray(item.accepted_answers)
+      ? item.accepted_answers
+      : Array.isArray(item.acceptedAnswers)
+        ? item.acceptedAnswers
+        : undefined;
+
+    const acceptedAnswers = rawAccepted
+      ?.map((ans) => String(ans).trim())
+      .filter((ans) => ans.length > 0);
+
     const prompt =
       asNonEmptyString(item.question) ??
       asNonEmptyString(item.prompt) ??
+      asNonEmptyString(item.english) ??
+      asNonEmptyString(item.meaning) ??
       asNonEmptyString(item.front) ??
       asNonEmptyString(item.word_or_phrase) ??
       asNonEmptyString(item.word) ??
-      asNonEmptyString(item.phrase) ??
-      asNonEmptyString(item.chinese) ??
-      asNonEmptyString(item.hanzi) ??
-      asNonEmptyString(item.french) ??
-      asNonEmptyString(item.target) ??
-      asNonEmptyString(item.term);
+      asNonEmptyString(item.phrase);
 
     let answer =
       asNonEmptyString(item.answer) ??
+      asNonEmptyString(item.target) ??
       asNonEmptyString(item.correct_answer) ??
       asNonEmptyString(item.correctAnswer) ??
+      asNonEmptyString(item.chinese) ??
+      asNonEmptyString(item.hanzi) ??
+      asNonEmptyString(item.french) ??
       asNonEmptyString(item.back) ??
-      asNonEmptyString(item.translation) ??
-      asNonEmptyString(item.meaning) ??
-      asNonEmptyString(item.english) ??
-      asNonEmptyString(item.native) ??
-      asNonEmptyString(item.definition);
+      asNonEmptyString(item.translation);
 
     const correctIndex =
       typeof item.correctIndex === "number"
@@ -121,22 +132,29 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
 
     if (!prompt || !answer) continue;
 
-    const hint =
-      asNonEmptyString(item.pinyin) ??
+    const pinyin = asNonEmptyString(item.pinyin);
+    const pronunciation =
       asNonEmptyString(item.pronunciation) ??
-      asNonEmptyString(item.romanization) ??
+      asNonEmptyString(item.romanization);
+
+    const hint =
+      pinyin ??
+      pronunciation ??
       asNonEmptyString(item.hint) ??
       asNonEmptyString(item.notes);
 
+    const tip =
+      asNonEmptyString(item.tip) ??
+      asNonEmptyString(item.explanation) ??
+      asNonEmptyString(item.usage_tip);
+
     const wordOrPhrase =
       asNonEmptyString(item.word_or_phrase) ??
-      asNonEmptyString(item.word) ??
-      asNonEmptyString(item.phrase) ??
+      asNonEmptyString(item.target) ??
       asNonEmptyString(item.chinese) ??
       asNonEmptyString(item.hanzi) ??
       asNonEmptyString(item.french) ??
-      asNonEmptyString(item.front) ??
-      prompt;
+      answer;
 
     const errorType =
       asNonEmptyString(item.error_type) ??
@@ -148,8 +166,15 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
     cards.push({
       prompt,
       answer,
+      pinyin,
+      pronunciation,
       hint,
+      tip,
       options: options && options.length > 0 ? options : undefined,
+      acceptedAnswers:
+        acceptedAnswers && acceptedAnswers.length > 0
+          ? acceptedAnswers
+          : undefined,
       wordOrPhrase,
       errorType,
     });

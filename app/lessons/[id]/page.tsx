@@ -82,6 +82,9 @@ export default async function LessonPage({ params }: LessonPageProps) {
       language={lesson.language}
       level={lesson.level}
       title={lesson.title}
+      youtubeVideoId={lesson.youtube_video_id}
+      clipStartSec={lesson.clip_start_sec}
+      clipEndSec={lesson.clip_end_sec}
       flashcards={flashcards}
     />
   );
