@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-
-const ALLOWED_LOCALES = new Set(["zh-CN", "fr-FR"]);
+import { getAllowedTtsLocales } from "@/lib/languages";
 
 export async function GET(request: NextRequest) {
+  const allowedLocales = getAllowedTtsLocales();
   const { searchParams } = request.nextUrl;
   const lang = searchParams.get("lang") ?? "";
   const text = (searchParams.get("text") ?? "").trim();
 
-  if (!ALLOWED_LOCALES.has(lang)) {
+  if (!allowedLocales.has(lang)) {
     return NextResponse.json(
       { error: "Unsupported language locale." },
       { status: 400 }

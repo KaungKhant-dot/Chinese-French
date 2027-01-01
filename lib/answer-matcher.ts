@@ -1,4 +1,5 @@
-import type { Flashcard, TargetLanguage } from "@/lib/types";
+import { getLanguageConfig, type TargetLanguage } from "@/lib/languages";
+import type { Flashcard } from "@/lib/types";
 
 export interface AnswerEvaluation {
   isCorrect: boolean;
@@ -26,10 +27,6 @@ function cleanGeneralText(value: string): string {
   );
 }
 
-/**
- * Strips Mandarin Pinyin tone marks, returning both `u` and `v` representations
- * for `ü` (ǖ, ǘ, ǚ, ǜ, ü) so learners can type either `nu`/`lu` or `nv`/`lv`.
- */
 function toPlainPinyinVariants(value: string): { uForm: string; vForm: string } {
   const cleaned = cleanGeneralText(value).replace(/'/g, "");
 
@@ -52,19 +49,19 @@ function normalizeTonedPinyin(value: string): string {
   return collapseSpaces(cleanGeneralText(value).replace(/'/g, "").normalize("NFC"));
 }
 
-function normalizeFrenchWithAccents(value: string): string {
+function normalizeLatinWithAccents(value: string): string {
   return cleanGeneralText(value).normalize("NFC");
 }
 
-function stripFrenchDiacritics(value: string): string {
-  return normalizeFrenchWithAccents(value)
+function stripLatinDiacritics(value: string): string {
+  return normalizeLatinWithAccents(value)
     .replace(/œ/g, "oe")
     .replace(/æ/g, "ae")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 }
 
-function evaluateChineseAnswer(
+function evaluatePinyinCjkAnswer(
   userInput: string,
   card: Flashcard
 ): AnswerEvaluation {
@@ -73,7 +70,6 @@ function evaluateChineseAnswer(
 
   const cleanHanzi = cleanGeneralText(card.answer);
 
-  // 1. Direct Hanzi match (ignoring spaces/punctuation, e.g. "你好" or "你好！")
   if (removeSpaces(cleanUser) === removeSpaces(cleanHanzi)) {
     return {
       isCorrect: true,
@@ -81,7 +77,6 @@ function evaluateChineseAnswer(
     };
   }
 
-  // 2. Pinyin match: with tone marks (nǐ hǎo) OR plain without tones/spaces (ni hao / nihao)
   if (card.pinyin) {
     const userToned = normalizeTonedPinyin(userInput);
     const expectedToned = normalizeTonedPinyin(card.pinyin);
@@ -113,7 +108,6 @@ function evaluateChineseAnswer(
     }
   }
 
-  // 3. Accepted alternatives (e.g. spoken number digits "3" -> "三")
   if (card.acceptedAnswers) {
     for (const alt of card.acceptedAnswers) {
       if (removeSpaces(cleanUser) === removeSpaces(cleanGeneralText(alt))) {
@@ -130,23 +124,21 @@ function evaluateChineseAnswer(
   return { isCorrect: false };
 }
 
-function evaluateFrenchAnswer(
+function evaluateLatinDiacriticsAnswer(
   userInput: string,
   card: Flashcard
 ): AnswerEvaluation {
-  const userAccented = normalizeFrenchWithAccents(userInput);
+  const userAccented = normalizeLatinWithAccents(userInput);
   if (!userAccented) return { isCorrect: false };
 
-  const expectedAccented = normalizeFrenchWithAccents(card.answer);
+  const expectedAccented = normalizeLatinWithAccents(card.answer);
 
-  // 1. Case-insensitive match with proper French accents intact
   if (userAccented === expectedAccented) {
     return { isCorrect: true };
   }
 
-  // 2. Forgiving match when accents (or apostrophes) are omitted, e.g. "ca va" -> "Ça va"
-  const userPlain = stripFrenchDiacritics(userInput);
-  const expectedPlain = stripFrenchDiacritics(card.answer);
+  const userPlain = stripLatinDiacritics(userInput);
+  const expectedPlain = stripLatinDiacritics(card.answer);
 
   if (
     userPlain === expectedPlain ||
@@ -158,15 +150,14 @@ function evaluateFrenchAnswer(
     };
   }
 
-  // 3. Accepted alternatives (e.g. "Enchantée", or spoken number digits "3" -> "Trois")
   if (card.acceptedAnswers) {
     for (const alt of card.acceptedAnswers) {
-      const altAccented = normalizeFrenchWithAccents(alt);
+      const altAccented = normalizeLatinWithAccents(alt);
       if (userAccented === altAccented) {
         return { isCorrect: true };
       }
 
-      const altPlain = stripFrenchDiacritics(alt);
+      const altPlain = stripLatinDiacritics(alt);
       if (
         userPlain === altPlain ||
         userPlain.replace(/'/g, "") === altPlain.replace(/'/g, "")
@@ -200,9 +191,74 @@ export function evaluateAnswer(
     };
   }
 
-  if (language === "chinese") {
-    return evaluateChineseAnswer(userInput, card);
+  const config = getLanguageConfig(language);
+
+  if (config.matcherStrategy === "pinyin-cjk") {
+    return evaluatePinyinCjkAnswer(userInput, card);
   }
 
-  return evaluateFrenchAnswer(userInput, card);
+  return evaluateLatinDiacriticsAnswer(userInput, card);
+}
+
+/**
+ * Generates deterministic Duolingo-style Word/Character Bank tiles for a quiz card,
+ * blending the answer tokens with 3 distractor tokens drawn from sibling cards in the lesson.
+ */
+export function buildWordBankTiles(
+  card: Flashcard,
+  allCards: Flashcard[],
+  language: TargetLanguage,
+  cardSeed: number
+): string[] {
+  const config = getLanguageConfig(language);
+
+  const tokenize = (phrase: string): string[] => {
+    const cleaned = phrase
+      .trim()
+      .replace(/[.,!?;:"“”¡¿。！？，、()（）]/g, "")
+      .trim();
+
+    if (config.tileStrategy === "char") {
+      return Array.from(cleaned).filter((ch) => ch.trim().length > 0);
+    }
+
+    return cleaned.split(/\s+/).filter(Boolean);
+  };
+
+  const targetTokens = tokenize(card.answer);
+  const distractorPool: string[] = [];
+
+  for (const sibling of allCards) {
+    if (sibling.answer === card.answer) continue;
+    for (const tok of tokenize(sibling.answer)) {
+      if (!targetTokens.includes(tok) && !distractorPool.includes(tok)) {
+        distractorPool.push(tok);
+      }
+    }
+  }
+
+  // Pick up to 3 distractors deterministically
+  const distractors: string[] = [];
+  for (let i = 0; i < distractorPool.length && distractors.length < 3; i++) {
+    const idx = (cardSeed * 3 + i * 5) % distractorPool.length;
+    const candidate = distractorPool[idx];
+    if (!distractors.includes(candidate)) {
+      distractors.push(candidate);
+    }
+  }
+
+  const combined = [...targetTokens, ...distractors];
+
+  // Deterministic Fisher-Yates shuffle seeded by cardSeed + answer length
+  let state = cardSeed * 9301 + combined.length * 49297 + 233280;
+  const shuffled = [...combined];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    const j = state % (i + 1);
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+
+  return shuffled;
 }

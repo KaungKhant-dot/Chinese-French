@@ -1,8 +1,10 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { getDb, isDatabaseConfigured } from "@/lib/db";
+import type { MotherLanguage } from "@/lib/languages";
 import { normalizeFlashcards, type LessonRow } from "@/lib/types";
 import { LessonRunner } from "./lesson-runner";
 
@@ -10,6 +12,13 @@ export const dynamic = "force-dynamic";
 
 interface LessonPageProps {
   params: Promise<{ id: string }>;
+}
+
+function parseMotherLanguage(raw: string | undefined): MotherLanguage {
+  if (raw === "en" || raw === "my" || raw === "both") {
+    return raw;
+  }
+  return "both";
 }
 
 export default async function LessonPage({ params }: LessonPageProps) {
@@ -35,6 +44,11 @@ export default async function LessonPage({ params }: LessonPageProps) {
   if (!Number.isInteger(lessonId) || lessonId <= 0) {
     notFound();
   }
+
+  const cookieStore = await cookies();
+  const initialMotherLanguage = parseMotherLanguage(
+    cookieStore.get("dailyspeak_mother_lang")?.value
+  );
 
   const sql = getDb();
   const rows = await sql<LessonRow[]>`
@@ -80,6 +94,7 @@ export default async function LessonPage({ params }: LessonPageProps) {
     <LessonRunner
       lessonId={lesson.id}
       language={lesson.language}
+      initialMotherLanguage={initialMotherLanguage}
       level={lesson.level}
       title={lesson.title}
       youtubeVideoId={lesson.youtube_video_id}

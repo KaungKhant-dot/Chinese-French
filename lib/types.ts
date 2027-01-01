@@ -1,4 +1,6 @@
-export type TargetLanguage = "chinese" | "french";
+import type { TargetLanguage } from "@/lib/languages";
+
+export type { TargetLanguage };
 
 export interface User {
   id: string;
@@ -12,11 +14,13 @@ export interface User {
 
 export interface Flashcard {
   prompt: string;
+  promptMy?: string;
   answer: string;
   pinyin?: string;
   pronunciation?: string;
   hint?: string;
   tip?: string;
+  tipMy?: string;
   options?: string[];
   acceptedAnswers?: string[];
   wordOrPhrase: string;
@@ -54,8 +58,7 @@ function asNonEmptyString(value: unknown): string | undefined {
 
 /**
  * Normalizes flexible flashcards JSONB shapes into a consistent Flashcard array
- * supporting both Learn Mode (target answer, pinyin/pronunciation, English prompt, 1-sentence tip)
- * and Quiz Mode (options or text/voice input + accepted_answers).
+ * supporting English (`prompt`, `tip`) and Burmese (`prompt_my`, `tip_my`) mother languages.
  */
 export function normalizeFlashcards(raw: unknown): Flashcard[] {
   let parsed: unknown = raw;
@@ -132,6 +135,11 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
 
     if (!prompt || !answer) continue;
 
+    const promptMy =
+      asNonEmptyString(item.prompt_my) ??
+      asNonEmptyString(item.burmese) ??
+      asNonEmptyString(item.meaning_my);
+
     const pinyin = asNonEmptyString(item.pinyin);
     const pronunciation =
       asNonEmptyString(item.pronunciation) ??
@@ -147,6 +155,10 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
       asNonEmptyString(item.tip) ??
       asNonEmptyString(item.explanation) ??
       asNonEmptyString(item.usage_tip);
+
+    const tipMy =
+      asNonEmptyString(item.tip_my) ??
+      asNonEmptyString(item.explanation_my);
 
     const wordOrPhrase =
       asNonEmptyString(item.word_or_phrase) ??
@@ -165,11 +177,13 @@ export function normalizeFlashcards(raw: unknown): Flashcard[] {
 
     cards.push({
       prompt,
+      promptMy,
       answer,
       pinyin,
       pronunciation,
       hint,
       tip,
+      tipMy,
       options: options && options.length > 0 ? options : undefined,
       acceptedAnswers:
         acceptedAnswers && acceptedAnswers.length > 0

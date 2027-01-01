@@ -1,15 +1,11 @@
-import type { TargetLanguage } from "@/lib/types";
+import { getLanguageConfig, type TargetLanguage } from "@/lib/languages";
 
-export function getBcp47Locale(language: TargetLanguage): "zh-CN" | "fr-FR" {
-  return language === "chinese" ? "zh-CN" : "fr-FR";
+export function getBcp47Locale(language: TargetLanguage): string {
+  return getLanguageConfig(language).bcp47;
 }
 
 let activeAudio: HTMLAudioElement | null = null;
 
-/**
- * Stops any active HTML5 TTS audio playback and (only if currently active)
- * cancels browser speechSynthesis without disrupting microphone audio sessions.
- */
 export function stopSpeaking(): void {
   if (activeAudio) {
     try {
@@ -32,7 +28,7 @@ export function stopSpeaking(): void {
 
 function fallbackBrowserSpeak(
   text: string,
-  locale: "zh-CN" | "fr-FR",
+  locale: string,
   slow: boolean,
   callbacks?: {
     onStart?: () => void;
@@ -54,7 +50,7 @@ function fallbackBrowserSpeak(
     utterance.lang = locale;
     utterance.rate = slow ? 0.65 : 0.92;
 
-    const langPrefix = locale.startsWith("zh") ? "zh" : "fr";
+    const langPrefix = locale.split("-")[0].toLowerCase();
     const voices = synth.getVoices();
     const preferredVoice =
       voices.find((v) => v.lang.toLowerCase() === locale.toLowerCase()) ??
@@ -72,12 +68,6 @@ function fallbackBrowserSpeak(
   }, 40);
 }
 
-/**
- * Plays crystal-clear native Mandarin (zh-CN) or French (fr-FR) pronunciation
- * via our cached `/api/tts` audio endpoint so it works reliably on the very first tap
- * across all OSes and browsers (even when Windows lacks Chinese/French OS voice packs),
- * with automatic fallback to `window.speechSynthesis` if offline.
- */
 export function speakPhrase(
   text: string,
   language: TargetLanguage,
@@ -149,7 +139,6 @@ export function speakPhrase(
   }
 }
 
-// Strict TypeScript contracts for browser Web Speech Recognition API
 export interface BrowserSpeechRecognitionAlternative {
   readonly transcript: string;
   readonly confidence: number;

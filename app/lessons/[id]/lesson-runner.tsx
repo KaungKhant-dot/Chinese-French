@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -9,8 +9,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Keyboard,
+  LayoutGrid,
   Lightbulb,
   Mic,
+  RotateCcw,
   Square,
   Trophy,
   Volume2,
@@ -22,6 +25,7 @@ import {
   StreakFlameIcon,
   XpBoltIcon,
 } from "@/components/brand-icons";
+import { MotherLanguageToggle } from "@/components/mother-language-toggle";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -32,7 +36,13 @@ import {
   logMistake,
   type CompleteLessonResult,
 } from "@/lib/actions";
-import { evaluateAnswer } from "@/lib/answer-matcher";
+import { buildWordBankTiles, evaluateAnswer } from "@/lib/answer-matcher";
+import {
+  getLanguageConfig,
+  LESSON_TITLES_MY,
+  type MotherLanguage,
+  type TargetLanguage,
+} from "@/lib/languages";
 import {
   getBcp47Locale,
   getSpeechRecognitionConstructor,
@@ -40,13 +50,14 @@ import {
   stopSpeaking,
   type BrowserSpeechRecognition,
 } from "@/lib/speech";
-import type { Flashcard, TargetLanguage } from "@/lib/types";
+import type { Flashcard } from "@/lib/types";
 import { getXpLevelInfo } from "@/lib/xp";
 import { cn } from "@/lib/utils";
 
 interface LessonRunnerProps {
   lessonId: number;
   language: TargetLanguage;
+  initialMotherLanguage: MotherLanguage;
   level: string;
   title: string;
   youtubeVideoId: string | null;
@@ -56,12 +67,14 @@ interface LessonRunnerProps {
 }
 
 type LessonPhase = "learn" | "quiz";
+type QuizInputMode = "tiles" | "keyboard";
 type StepStatus = "answering" | "correct" | "wrong" | "completing" | "completed";
 type SpeakingMode = "idle" | "normal" | "slow";
 
 export function LessonRunner({
   lessonId,
   language,
+  initialMotherLanguage,
   level,
   title,
   youtubeVideoId,
@@ -69,12 +82,22 @@ export function LessonRunner({
   clipEndSec,
   flashcards,
 }: LessonRunnerProps) {
-  // Phase 1: Teach / Lecture mode before starting the quiz
+  const langConfig = getLanguageConfig(language);
+
+  const [motherLanguage, setMotherLanguage] = useState<MotherLanguage>(
+    initialMotherLanguage
+  );
+
+  // Phase 1: Learn / Lecture state
   const [phase, setPhase] = useState<LessonPhase>("learn");
   const [learnIndex, setLearnIndex] = useState(0);
-  const [hasReviewedAll, setHasReviewedAll] = useState(flashcards.length <= 1);
+  const [visitedCards, setVisitedCards] = useState<Set<number>>(
+    () => new Set([0])
+  );
 
-  // Phase 2: Quiz state
+  // Phase 2: Quiz state (Word Tiles vs Keyboard/Voice)
+  const [quizInputMode, setQuizInputMode] = useState<QuizInputMode>("tiles");
+  const [selectedTileIndices, setSelectedTileIndices] = useState<number[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [userAnswer, setUserAnswer] = useState("");
   const [status, setStatus] = useState<StepStatus>("answering");
@@ -94,7 +117,6 @@ export function LessonRunner({
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const gotSpeechResultRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const continueBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -102,6 +124,21 @@ export function LessonRunner({
   const studyCard = flashcards[learnIndex];
   const hasOptions = Boolean(
     currentCard?.options && currentCard.options.length > 0
+  );
+
+  const showEnglish = motherLanguage === "en" || motherLanguage === "both";
+  const showBurmese = motherLanguage === "my" || motherLanguage === "both";
+  const burmeseLessonTitle = LESSON_TITLES_MY[title];
+
+  const currentTiles = useMemo(
+    () =>
+      buildWordBankTiles(
+        currentCard,
+        flashcards,
+        language,
+        lessonId * 31 + currentIndex
+      ),
+    [currentCard, flashcards, language, lessonId, currentIndex]
   );
 
   useEffect(() => {
@@ -116,12 +153,54 @@ export function LessonRunner({
   useEffect(() => {
     if (phase !== "quiz") return;
 
-    if (status === "answering" && !hasOptions) {
+    if (
+      status === "answering" &&
+      !hasOptions &&
+      quizInputMode === "keyboard"
+    ) {
       inputRef.current?.focus();
     } else if (status === "correct" || status === "wrong") {
       continueBtnRef.current?.focus();
     }
-  }, [phase, status, currentIndex, hasOptions]);
+  }, [phase, status, currentIndex, hasOptions, quizInputMode]);
+
+  function joinTiles(indices: number[]): string {
+    const separator = langConfig.tileStrategy === "char" ? "" : " ";
+    return indices.map((idx) => currentTiles[idx]).join(separator);
+  }
+
+  function handleSelectTile(tileIdx: number) {
+    if (status !== "answering") return;
+    if (selectedTileIndices.includes(tileIdx)) return;
+
+    const next = [...selectedTileIndices, tileIdx];
+    setSelectedTileIndices(next);
+    setUserAnswer(joinTiles(next));
+  }
+
+  function handleRemovePlacedTile(positionInTray: number) {
+    if (status !== "answering") return;
+    const next = selectedTileIndices.filter((_, i) => i !== positionInTray);
+    setSelectedTileIndices(next);
+    setUserAnswer(joinTiles(next));
+  }
+
+  function handleClearTiles() {
+    if (status !== "answering") return;
+    setSelectedTileIndices([]);
+    setUserAnswer("");
+  }
+
+  function handleSwitchQuizInputMode(nextMode: QuizInputMode) {
+    if (status !== "answering" || nextMode === quizInputMode) return;
+    stopMicListening();
+    setMicMessage(null);
+    setQuizInputMode(nextMode);
+    if (nextMode === "tiles") {
+      setSelectedTileIndices([]);
+      setUserAnswer("");
+    }
+  }
 
   function stopMicListening() {
     if (recognitionRef.current) {
@@ -164,14 +243,12 @@ export function LessonRunner({
     const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
     if (!SpeechRecognitionCtor) return;
 
-    // Only stop our HTML5 <audio> player if currently playing
     if (speakingMode !== "idle") {
       stopSpeaking();
       setSpeakingMode("idle");
     }
 
     setMicMessage(null);
-    gotSpeechResultRef.current = false;
 
     try {
       const recognition = new SpeechRecognitionCtor();
@@ -194,7 +271,6 @@ export function LessonRunner({
           .replace(/[。！？.!?，,]+$/g, "")
           .trim();
         if (cleaned) {
-          gotSpeechResultRef.current = true;
           setUserAnswer(cleaned);
           setMicMessage(null);
         }
@@ -260,23 +336,26 @@ export function LessonRunner({
     }
   }
 
-  function handleNextStudyCard() {
+  function jumpToStudyCard(idx: number) {
     stopSpeaking();
     setSpeakingMode("idle");
+    setLearnIndex(idx);
+    setVisitedCards((prev) => {
+      const next = new Set(prev);
+      next.add(idx);
+      return next;
+    });
+  }
+
+  function handleNextStudyCard() {
     if (learnIndex + 1 < flashcards.length) {
-      const nextIdx = learnIndex + 1;
-      setLearnIndex(nextIdx);
-      if (nextIdx === flashcards.length - 1) {
-        setHasReviewedAll(true);
-      }
+      jumpToStudyCard(learnIndex + 1);
     }
   }
 
   function handlePrevStudyCard() {
-    stopSpeaking();
-    setSpeakingMode("idle");
     if (learnIndex > 0) {
-      setLearnIndex((prev) => prev - 1);
+      jumpToStudyCard(learnIndex - 1);
     }
   }
 
@@ -331,6 +410,7 @@ export function LessonRunner({
     if (currentIndex + 1 < flashcards.length) {
       setCurrentIndex((prev) => prev + 1);
       setUserAnswer("");
+      setSelectedTileIndices([]);
       setGentleTip(undefined);
       setStatus("answering");
       return;
@@ -440,46 +520,61 @@ export function LessonRunner({
   }
 
   // ==========================================
-  // SCREEN 1: LEARN / LECTURE PHASE (VIDEO + STUDY CARDS + NATIVE AUDIO)
+  // SCREEN 1: LEARN / LECTURE PHASE (VIDEO + BILINGUAL STUDY CARDS + NATIVE AUDIO)
   // ==========================================
   if (phase === "learn") {
     const learnProgress = Math.round(
-      ((learnIndex + 1) / flashcards.length) * 100
+      (visitedCards.size / flashcards.length) * 100
     );
     const isLastStudyCard = learnIndex === flashcards.length - 1;
+    const hasReviewedAll = visitedCards.size >= flashcards.length;
     const pronunciationLabel =
-      language === "chinese"
-        ? studyCard.pinyin ?? studyCard.hint
-        : studyCard.pronunciation ?? studyCard.hint;
+      studyCard.pinyin ?? studyCard.pronunciation ?? studyCard.hint;
 
     return (
       <div className="flex flex-1 flex-col">
-        <header className="flex items-center gap-3 px-4 py-3.5">
-          <Link
-            href="/"
-            aria-label="Exit lesson"
-            onClick={() => stopSpeaking()}
-            className="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          >
-            <X className="h-5 w-5" />
-          </Link>
+        <header className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
+          <div className="flex flex-1 items-center gap-2.5">
+            <Link
+              href="/"
+              aria-label="Exit lesson"
+              onClick={() => stopSpeaking()}
+              className="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <X className="h-5 w-5" />
+            </Link>
 
-          <Progress value={learnProgress} className="flex-1" />
+            <Progress value={learnProgress} className="max-w-[7rem] flex-1" />
+          </div>
 
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-[#16A34A]">
-            Learn {learnIndex + 1}/{flashcards.length}
-          </span>
+          <MotherLanguageToggle
+            currentMode={motherLanguage}
+            onModeChange={setMotherLanguage}
+            compact
+          />
         </header>
 
-        <main className="flex flex-1 flex-col justify-between gap-4 p-4 pt-1">
-          <div className="flex flex-col gap-4">
-            <div>
-              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                {level} • {title}
-              </span>
-              <h1 className="mt-0.5 text-base font-extrabold text-foreground">
-                Watch &amp; Study Before Quizzing
-              </h1>
+        <main className="flex flex-1 flex-col justify-between gap-4 p-4 pt-3">
+          <div className="flex flex-col gap-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  {level} • {title}
+                </span>
+                {showBurmese && burmeseLessonTitle && (
+                  <p className="text-xs font-semibold leading-relaxed text-muted-foreground">
+                    {burmeseLessonTitle}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStartQuiz}
+                className="shrink-0 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-[#16A34A] transition-colors hover:bg-emerald-100"
+              >
+                Start Quiz →
+              </button>
             </div>
 
             <YouTubeClip
@@ -488,6 +583,37 @@ export function LessonRunner({
               endSec={clipEndSec}
             />
 
+            {/* Direct-jump study card pills (1..N) */}
+            <div
+              role="tablist"
+              aria-label="Study phrases"
+              className="grid grid-cols-6 gap-1.5"
+            >
+              {flashcards.map((_, idx) => {
+                const isCurrent = idx === learnIndex;
+                const isVisited = visitedCards.has(idx);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    role="tab"
+                    aria-selected={isCurrent}
+                    onClick={() => jumpToStudyCard(idx)}
+                    className={cn(
+                      "h-8 rounded-xl border-2 text-xs font-extrabold tabular-nums transition-all",
+                      isCurrent
+                        ? "border-[#22C55E] bg-[#22C55E] text-white shadow-sm"
+                        : isVisited
+                          ? "border-emerald-200 bg-emerald-50/70 text-[#16A34A]"
+                          : "border-border bg-card text-muted-foreground hover:bg-secondary/60"
+                    )}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
             <Card className="flex flex-col gap-4 border-2 p-5">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
@@ -495,11 +621,11 @@ export function LessonRunner({
                   Phrase {learnIndex + 1} of {flashcards.length}
                 </span>
                 <span className="text-[11px] font-semibold text-muted-foreground">
-                  Tap audio to hear
+                  {langConfig.nativeName}
                 </span>
               </div>
 
-              <div className="py-1 text-center">
+              <div className="py-0.5 text-center">
                 <p className="text-3xl font-extrabold tracking-tight text-foreground">
                   {studyCard.answer}
                 </p>
@@ -510,7 +636,6 @@ export function LessonRunner({
                   </p>
                 )}
 
-                {/* Tactile Duolingo-style Normal + Slow native audio buttons */}
                 <div className="mt-4 flex items-center justify-center gap-2.5">
                   <button
                     type="button"
@@ -557,17 +682,45 @@ export function LessonRunner({
                 <div className="my-4 border-t border-border/70" />
 
                 <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Meaning
+                  {motherLanguage === "my" ? "အဓိပ္ပာယ်" : "Meaning"}
                 </p>
-                <p className="mt-0.5 text-lg font-bold text-foreground">
-                  {studyCard.prompt}
-                </p>
+
+                {showEnglish && (
+                  <p className="mt-1 text-lg font-bold text-foreground">
+                    {studyCard.prompt}
+                  </p>
+                )}
+
+                {showBurmese && studyCard.promptMy && (
+                  <p
+                    className={cn(
+                      "leading-relaxed",
+                      showEnglish
+                        ? "mt-1 text-[15px] font-semibold text-emerald-800"
+                        : "mt-1 text-lg font-bold text-foreground"
+                    )}
+                  >
+                    {studyCard.promptMy}
+                  </p>
+                )}
               </div>
 
-              {studyCard.tip && (
+              {(studyCard.tip || studyCard.tipMy) && (
                 <div className="flex items-start gap-2.5 rounded-xl bg-secondary/70 p-3 text-xs leading-relaxed text-muted-foreground">
                   <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                  <p>{studyCard.tip}</p>
+                  <div className="flex flex-col gap-1.5">
+                    {showEnglish && studyCard.tip && <p>{studyCard.tip}</p>}
+                    {showBurmese && studyCard.tipMy && (
+                      <p
+                        className={cn(
+                          "leading-relaxed",
+                          showEnglish && "text-foreground/80"
+                        )}
+                      >
+                        {studyCard.tipMy}
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
             </Card>
@@ -627,7 +780,7 @@ export function LessonRunner({
   }
 
   // ==========================================
-  // SCREEN 2: QUIZ PHASE (SMART MATCHING + DOCKED DUOLINGO VOICE MIC)
+  // SCREEN 2: QUIZ PHASE (WORD TILES + KEYBOARD/VOICE + BILINGUAL PROMPTS)
   // ==========================================
   const answeredSteps =
     currentIndex +
@@ -637,13 +790,13 @@ export function LessonRunner({
   const progressPercent = Math.round((answeredSteps / flashcards.length) * 100);
   const isFinalCard = currentIndex === flashcards.length - 1;
   const inputPlaceholder =
-    language === "chinese"
-      ? "Type Hanzi (你好) or Pinyin (ni hao)..."
-      : "Type in French (accents optional)...";
+    motherLanguage === "my"
+      ? langConfig.inputPlaceholderMy
+      : langConfig.inputPlaceholderEn;
 
   return (
     <div className="flex flex-1 flex-col">
-      <header className="flex items-center gap-3 px-4 py-4">
+      <header className="flex items-center gap-2.5 border-b border-border/60 px-4 py-3">
         <Link
           href="/"
           aria-label="Exit lesson"
@@ -669,31 +822,46 @@ export function LessonRunner({
           Study
         </button>
 
-        <span className="min-w-[2.5rem] text-right text-xs font-bold tabular-nums text-muted-foreground">
+        <span className="min-w-[2.2rem] text-right text-xs font-bold tabular-nums text-muted-foreground">
           {currentIndex + 1}/{flashcards.length}
         </span>
       </header>
 
       <form
         onSubmit={handleFormSubmit}
-        className="flex flex-1 flex-col justify-between gap-6 p-4 pt-2"
+        className="flex flex-1 flex-col justify-between gap-5 p-4 pt-3"
       >
-        <div className="flex flex-col gap-5">
-          <div>
+        <div className="flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              {level} • {title}
+              Translate to {langConfig.labelEn}
             </span>
-            <p className="mt-1 text-sm font-medium text-muted-foreground">
-              {hasOptions
-                ? "Select the correct translation"
-                : `Translate into ${language === "chinese" ? "Chinese" : "French"}`}
-            </p>
+
+            <MotherLanguageToggle
+              currentMode={motherLanguage}
+              onModeChange={setMotherLanguage}
+              compact
+            />
           </div>
 
-          <Card className="flex min-h-[8.5rem] flex-col items-center justify-center border-2 p-6 text-center">
-            <p className="text-2xl font-extrabold tracking-tight text-foreground">
-              {currentCard.prompt}
-            </p>
+          <Card className="flex min-h-[7.5rem] flex-col items-center justify-center border-2 p-5 text-center">
+            {showEnglish && (
+              <p className="text-2xl font-extrabold tracking-tight text-foreground">
+                {currentCard.prompt}
+              </p>
+            )}
+            {showBurmese && currentCard.promptMy && (
+              <p
+                className={cn(
+                  "leading-relaxed",
+                  showEnglish
+                    ? "mt-1.5 text-base font-semibold text-emerald-800"
+                    : "text-xl font-extrabold text-foreground"
+                )}
+              >
+                {currentCard.promptMy}
+              </p>
+            )}
           </Card>
 
           {hasOptions ? (
@@ -744,88 +912,186 @@ export function LessonRunner({
               })}
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5">
-              <div className="relative">
-                <Input
-                  ref={inputRef}
-                  value={userAnswer}
-                  onChange={(e) => setUserAnswer(e.target.value)}
-                  disabled={status !== "answering"}
-                  placeholder={
-                    isListening
-                      ? `Listening in ${language === "chinese" ? "Chinese" : "French"}...`
-                      : inputPlaceholder
-                  }
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className={cn(
-                    "h-14 rounded-2xl border-2 text-base font-medium",
-                    micAvailable && "pr-14",
-                    isListening &&
-                      "border-[#0EA5E9] bg-sky-50/30 ring-2 ring-[#0EA5E9]/20"
-                  )}
-                />
-
-                {micAvailable && status === "answering" && (
+            <div className="flex flex-col gap-3">
+              {/* Switch seamlessly between Duolingo Word Tiles and Free Typing / Voice */}
+              <div className="flex items-center justify-between">
+                <div className="inline-flex rounded-xl bg-secondary p-0.5">
                   <button
                     type="button"
-                    onClick={handleToggleMic}
-                    aria-label={
-                      isListening
-                        ? "Stop voice input"
-                        : `Speak in ${language === "chinese" ? "Chinese" : "French"}`
-                    }
-                    title={
-                      isListening
-                        ? "Tap to stop listening"
-                        : `Speak in ${language === "chinese" ? "Chinese" : "French"}`
-                    }
+                    disabled={status !== "answering"}
+                    onClick={() => handleSwitchQuizInputMode("tiles")}
                     className={cn(
-                      "absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl transition-all",
-                      isListening
-                        ? "animate-pulse bg-[#EF4444] text-white shadow-sm"
-                        : "bg-sky-50 text-[#0284C7] hover:bg-sky-100"
+                      "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-all",
+                      quizInputMode === "tiles"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
                     )}
                   >
-                    {isListening ? (
-                      <Square className="h-4 w-4 fill-current" />
-                    ) : (
-                      <Mic className="h-5 w-5" />
-                    )}
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    Word Tiles
                   </button>
-                )}
-              </div>
 
-              {isListening && (
-                <p className="flex items-center gap-2 px-1 text-xs font-semibold text-[#0284C7]">
-                  <span className="h-2 w-2 animate-ping rounded-full bg-[#0EA5E9]" />
-                  Speak now in {language === "chinese" ? "Mandarin" : "French"}{" "}
-                  — tap stop when finished
-                </p>
-              )}
+                  <button
+                    type="button"
+                    disabled={status !== "answering"}
+                    onClick={() => handleSwitchQuizInputMode("keyboard")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-all",
+                      quizInputMode === "keyboard"
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Keyboard className="h-3.5 w-3.5" />
+                    Type / Speak
+                  </button>
+                </div>
 
-              {micMessage && (
-                <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
-                  <p className="leading-relaxed">{micMessage.text}</p>
-                  {micMessage.needsExternalBrowser && (
+                {quizInputMode === "tiles" &&
+                  selectedTileIndices.length > 0 &&
+                  status === "answering" && (
                     <button
                       type="button"
-                      onClick={() => void handleCopyAppLink()}
-                      className="inline-flex w-fit items-center gap-1.5 rounded-lg bg-card px-2.5 py-1.5 font-bold text-amber-900 shadow-sm transition-colors hover:bg-amber-100/60"
+                      onClick={handleClearTiles}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground hover:text-foreground"
                     >
-                      {copiedUrl ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-                          <span>Link copied! Paste in Chrome / Edge</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>Copy link for Chrome / Edge</span>
-                        </>
-                      )}
+                      <RotateCcw className="h-3 w-3" />
+                      Clear
                     </button>
+                  )}
+              </div>
+
+              {quizInputMode === "tiles" ? (
+                <div className="flex flex-col gap-3">
+                  {/* Assembled Answer Tray */}
+                  <div className="flex min-h-[3.75rem] flex-wrap items-center gap-2 rounded-2xl border-2 border-dashed border-border bg-secondary/30 p-3">
+                    {selectedTileIndices.length === 0 ? (
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Tap tiles below to build your {langConfig.labelEn}{" "}
+                        answer...
+                      </span>
+                    ) : (
+                      selectedTileIndices.map((tileIdx, trayPos) => (
+                        <button
+                          key={`placed-${trayPos}-${tileIdx}`}
+                          type="button"
+                          disabled={status !== "answering"}
+                          onClick={() => handleRemovePlacedTile(trayPos)}
+                          className="rounded-xl border-2 border-b-4 border-[#16A34A] bg-emerald-50 px-3 py-1.5 text-base font-bold text-emerald-950 transition-transform active:translate-y-[1px]"
+                        >
+                          {currentTiles[tileIdx]}
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Available Word/Character Bank */}
+                  <div className="flex flex-wrap justify-center gap-2 pt-1">
+                    {currentTiles.map((token, tileIdx) => {
+                      const isUsed = selectedTileIndices.includes(tileIdx);
+                      return (
+                        <button
+                          key={`bank-${tileIdx}-${token}`}
+                          type="button"
+                          disabled={status !== "answering" || isUsed}
+                          onClick={() => handleSelectTile(tileIdx)}
+                          className={cn(
+                            "rounded-xl border-2 border-b-4 px-3.5 py-2 text-base font-bold transition-all",
+                            isUsed
+                              ? "border-border/50 bg-secondary/60 text-transparent"
+                              : "border-border bg-card text-foreground hover:border-primary/50 active:translate-y-[2px] active:border-b-2"
+                          )}
+                        >
+                          {token}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  <div className="relative">
+                    <Input
+                      ref={inputRef}
+                      value={userAnswer}
+                      onChange={(e) => setUserAnswer(e.target.value)}
+                      disabled={status !== "answering"}
+                      placeholder={
+                        isListening
+                          ? `Listening in ${langConfig.labelEn}...`
+                          : inputPlaceholder
+                      }
+                      autoComplete="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      className={cn(
+                        "h-14 rounded-2xl border-2 text-base font-medium leading-relaxed",
+                        micAvailable && "pr-14",
+                        isListening &&
+                          "border-[#0EA5E9] bg-sky-50/30 ring-2 ring-[#0EA5E9]/20"
+                      )}
+                    />
+
+                    {micAvailable && status === "answering" && (
+                      <button
+                        type="button"
+                        onClick={handleToggleMic}
+                        aria-label={
+                          isListening
+                            ? "Stop voice input"
+                            : `Speak in ${langConfig.labelEn}`
+                        }
+                        title={
+                          isListening
+                            ? "Tap to stop listening"
+                            : `Speak in ${langConfig.labelEn}`
+                        }
+                        className={cn(
+                          "absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl transition-all",
+                          isListening
+                            ? "animate-pulse bg-[#EF4444] text-white shadow-sm"
+                            : "bg-sky-50 text-[#0284C7] hover:bg-sky-100"
+                        )}
+                      >
+                        {isListening ? (
+                          <Square className="h-4 w-4 fill-current" />
+                        ) : (
+                          <Mic className="h-5 w-5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {isListening && (
+                    <p className="flex items-center gap-2 px-1 text-xs font-semibold text-[#0284C7]">
+                      <span className="h-2 w-2 animate-ping rounded-full bg-[#0EA5E9]" />
+                      Speak now in {langConfig.labelEn} — tap stop when finished
+                    </p>
+                  )}
+
+                  {micMessage && (
+                    <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
+                      <p className="leading-relaxed">{micMessage.text}</p>
+                      {micMessage.needsExternalBrowser && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAppLink()}
+                          className="inline-flex w-fit items-center gap-1.5 rounded-lg bg-card px-2.5 py-1.5 font-bold text-amber-900 shadow-sm transition-colors hover:bg-amber-100/60"
+                        >
+                          {copiedUrl ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+                              <span>Link copied! Paste in Chrome / Edge</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copy link for Chrome / Edge</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

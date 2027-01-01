@@ -1,11 +1,16 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getDb, getTestUser } from "@/lib/db";
-import type { TargetLanguage } from "@/lib/types";
+import {
+  isSupportedTargetLanguage,
+  type MotherLanguage,
+  type TargetLanguage,
+} from "@/lib/languages";
 
 export async function setTargetLanguage(language: TargetLanguage): Promise<void> {
-  if (language !== "chinese" && language !== "french") {
+  if (!isSupportedTargetLanguage(language)) {
     throw new Error("Invalid target language.");
   }
 
@@ -21,6 +26,21 @@ export async function setTargetLanguage(language: TargetLanguage): Promise<void>
   revalidatePath("/");
 }
 
+export async function setMotherLanguage(mode: MotherLanguage): Promise<void> {
+  if (mode !== "both" && mode !== "en" && mode !== "my") {
+    throw new Error("Invalid mother language preference.");
+  }
+
+  const cookieStore = await cookies();
+  cookieStore.set("dailyspeak_mother_lang", mode, {
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365,
+    sameSite: "lax",
+  });
+
+  revalidatePath("/");
+}
+
 export interface LogMistakeInput {
   language: TargetLanguage;
   wordOrPhrase: string;
@@ -30,7 +50,7 @@ export interface LogMistakeInput {
 }
 
 export async function logMistake(input: LogMistakeInput): Promise<void> {
-  if (input.language !== "chinese" && input.language !== "french") {
+  if (!isSupportedTargetLanguage(input.language)) {
     throw new Error("Invalid language.");
   }
 

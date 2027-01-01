@@ -72,3 +72,9 @@ CREATE TABLE mistakes (
 - Build only the slice explicitly requested by the user.
 - Do not add extra tables, unused libraries, or unrequested features.
 - Keep all API keys strictly on the server side (`.env.local`).
+
+## 7. Multi-Language & Mother-Tongue Architecture Notes
+- **Mother Languages (Helper UI & Explanations):** Learners can switch between **English**, **Burmese (`မြန်မာ`)**, or **Both (`EN + မြန်မာ`)** at any time; flashcard JSONB items carry `prompt`, `prompt_my`, `tip`, and `tip_my`.
+- **Adding New Target Courses (Japanese, Korean, Spanish, Thai, etc.):**
+  1. Register the language config (`bcp47`, `matcherStrategy`, `tileStrategy`) in `lib/languages.ts`.
+  2. Widen the `CHECK` constraints on `users.target_language`, `lessons.language`, and `mistakes.language` in PostgreSQL and seed lessons.

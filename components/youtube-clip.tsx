@@ -22,6 +22,7 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
   const cleanVideoId = videoId?.trim() ?? "";
   const playerRef = useRef<YouTubePlayer | null>(null);
   const [hasError, setHasError] = useState(false);
+  const [clipEnded, setClipEnded] = useState(false);
   const [playerKey, setPlayerKey] = useState(0);
 
   if (!cleanVideoId || hasError) {
@@ -38,7 +39,17 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
     playerRef.current = event.target;
   }
 
+  function handleStateChange(event: { data: number }) {
+    // 0 = ENDED, 1 = PLAYING
+    if (event.data === 0) {
+      setClipEnded(true);
+    } else if (event.data === 1) {
+      setClipEnded(false);
+    }
+  }
+
   function handleReplay() {
+    setClipEnded(false);
     const player = playerRef.current;
     if (player && typeof player.loadVideoById === "function") {
       try {
@@ -56,7 +67,7 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
   }
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+    <div className="overflow-hidden rounded-2xl border-2 border-border bg-card shadow-sm">
       <div className="relative aspect-video w-full bg-neutral-950">
         <YouTube
           key={`${cleanVideoId}-${playerKey}`}
@@ -64,6 +75,7 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
           className="h-full w-full"
           iframeClassName="h-full w-full border-0"
           onReady={handleReady}
+          onStateChange={handleStateChange}
           onError={() => setHasError(true)}
           opts={{
             width: "100%",
@@ -77,11 +89,25 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
             },
           }}
         />
+
+        {/* Blocks YouTube's unrelated end-screen grid with a focused replay prompt */}
+        {clipEnded && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-neutral-950/90 p-4 text-center text-white backdrop-blur-sm">
+            <p className="text-sm font-bold">
+              Lesson clip finished ({formatSeconds(safeStart)} –{" "}
+              {formatSeconds(safeEnd)})
+            </p>
+            <Button type="button" size="sm" onClick={handleReplay}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Replay Native Clip
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between bg-secondary/40 px-3.5 py-2">
-        <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <Play className="h-3.5 w-3.5 text-primary" />
+        <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+          <Play className="h-3.5 w-3.5 text-[#16A34A]" />
           Native clip ({formatSeconds(safeStart)} – {formatSeconds(safeEnd)})
         </span>
 
@@ -90,7 +116,7 @@ export function YouTubeClip({ videoId, startSec, endSec }: YouTubeClipProps) {
           variant="ghost"
           size="sm"
           onClick={handleReplay}
-          className="h-7 gap-1.5 px-2.5 text-xs font-semibold"
+          className="h-7 gap-1.5 px-2.5 text-xs font-bold"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           Replay Clip

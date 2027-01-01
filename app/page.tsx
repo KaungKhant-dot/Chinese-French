@@ -1,15 +1,19 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { Check, ChevronRight } from "lucide-react";
 import { StreakFlameIcon, XpBoltIcon } from "@/components/brand-icons";
 import { HeaderStats } from "@/components/header-stats";
 import { LanguageToggle } from "@/components/language-toggle";
+import { MotherLanguageToggle } from "@/components/mother-language-toggle";
 import { Card } from "@/components/ui/card";
 import { getDb, getTestUser, isDatabaseConfigured } from "@/lib/db";
 import {
-  normalizeFlashcards,
-  type LessonListItem,
+  isSupportedTargetLanguage,
+  LESSON_TITLES_MY,
+  type MotherLanguage,
   type TargetLanguage,
-} from "@/lib/types";
+} from "@/lib/languages";
+import { normalizeFlashcards, type LessonListItem } from "@/lib/types";
 import { getXpLevelInfo, XP_PER_LESSON } from "@/lib/xp";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +27,13 @@ interface RawLessonWithProgress {
   title: string;
   flashcards: unknown;
   completed_score: number | null;
+}
+
+function parseMotherLanguage(raw: string | undefined): MotherLanguage {
+  if (raw === "en" || raw === "my" || raw === "both") {
+    return raw;
+  }
+  return "both";
 }
 
 export default async function HomePage() {
@@ -47,10 +58,18 @@ export default async function HomePage() {
     );
   }
 
+  const cookieStore = await cookies();
+  const motherLanguage = parseMotherLanguage(
+    cookieStore.get("dailyspeak_mother_lang")?.value
+  );
+
   const sql = getDb();
   const user = await getTestUser();
-  const activeLanguage: TargetLanguage =
-    user.target_language === "french" ? "french" : "chinese";
+  const activeLanguage: TargetLanguage = isSupportedTargetLanguage(
+    user.target_language
+  )
+    ? user.target_language
+    : "chinese";
 
   const [rows, dateRows] = await Promise.all([
     sql<RawLessonWithProgress[]>`
@@ -91,6 +110,8 @@ export default async function HomePage() {
 
   const completedCount = lessons.filter((l) => l.completedScore !== null).length;
   const levelInfo = getXpLevelInfo(user.total_xp);
+  const showEnglish = motherLanguage === "en" || motherLanguage === "both";
+  const showBurmese = motherLanguage === "my" || motherLanguage === "both";
 
   return (
     <div className="flex flex-1 flex-col">
@@ -99,10 +120,14 @@ export default async function HomePage() {
         totalXp={user.total_xp}
       />
 
-      <main className="flex flex-1 flex-col gap-4 p-4">
-        <LanguageToggle currentLanguage={activeLanguage} />
+      <main className="flex flex-1 flex-col gap-3.5 p-4">
+        <LanguageToggle
+          currentLanguage={activeLanguage}
+          motherLanguage={motherLanguage}
+        />
 
-        {/* Level & Streak Progress Card — explains XP & Daily Streak at a glance */}
+        <MotherLanguageToggle currentMode={motherLanguage} />
+
         <Card className="border-2 border-border/90 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -113,7 +138,7 @@ export default async function HomePage() {
                 <p className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
                   Level {levelInfo.level} · {levelInfo.title}
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   {levelInfo.xpRemaining} XP to Level {levelInfo.level + 1}{" "}
                   <span className="text-foreground/70">
                     (+{XP_PER_LESSON} XP / lesson)
@@ -127,7 +152,6 @@ export default async function HomePage() {
             </span>
           </div>
 
-          {/* Tactile Duolingo-style XP bar with glossy inner highlight */}
           <div className="mt-3 h-3.5 w-full overflow-hidden rounded-full bg-secondary p-0.5">
             <div
               className="relative h-full rounded-full bg-[#FFC800] transition-all duration-500"
@@ -143,7 +167,7 @@ export default async function HomePage() {
                 active={user.current_streak > 0}
                 className="h-4 w-3.5"
               />
-              <span className="font-semibold text-foreground/85">
+              <span className="font-semibold leading-relaxed text-foreground/85">
                 {practicedToday
                   ? `${user.current_streak}-day streak lit today!`
                   : user.current_streak > 0
@@ -161,12 +185,12 @@ export default async function HomePage() {
         <section aria-label="Lessons" className="flex flex-col gap-3">
           {lessons.length === 0 ? (
             <Card className="p-6 text-center text-sm text-muted-foreground">
-              No {activeLanguage === "chinese" ? "Chinese" : "French"} lessons
-              found in the database yet.
+              No lessons found in the database yet.
             </Card>
           ) : (
             lessons.map((lesson, idx) => {
               const isCompleted = lesson.completedScore !== null;
+              const burmeseTitle = LESSON_TITLES_MY[lesson.title];
 
               return (
                 <Link
@@ -206,9 +230,24 @@ export default async function HomePage() {
                         )}
                       </div>
 
-                      <h2 className="mt-1 truncate text-[15px] font-bold text-foreground">
-                        {lesson.title}
-                      </h2>
+                      {showEnglish && (
+                        <h2 className="mt-1 truncate text-[15px] font-bold text-foreground">
+                          {lesson.title}
+                        </h2>
+                      )}
+
+                      {showBurmese && burmeseTitle && (
+                        <p
+                          className={cn(
+                            "truncate leading-relaxed",
+                            showEnglish
+                              ? "text-xs font-medium text-muted-foreground"
+                              : "mt-1 text-[15px] font-bold text-foreground"
+                          )}
+                        >
+                          {burmeseTitle}
+                        </p>
+                      )}
                     </div>
 
                     <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
