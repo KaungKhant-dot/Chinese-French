@@ -6,17 +6,22 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
-  Flame,
+  Copy,
   Lightbulb,
   Mic,
-  MicOff,
-  Sparkles,
+  Square,
   Trophy,
   Volume2,
   X,
   XCircle,
 } from "lucide-react";
+import {
+  SlowTurtleIcon,
+  StreakFlameIcon,
+  XpBoltIcon,
+} from "@/components/brand-icons";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -31,12 +36,12 @@ import { evaluateAnswer } from "@/lib/answer-matcher";
 import {
   getBcp47Locale,
   getSpeechRecognitionConstructor,
-  isSpeechSynthesisSupported,
   speakPhrase,
   stopSpeaking,
   type BrowserSpeechRecognition,
 } from "@/lib/speech";
 import type { Flashcard, TargetLanguage } from "@/lib/types";
+import { getXpLevelInfo } from "@/lib/xp";
 import { cn } from "@/lib/utils";
 
 interface LessonRunnerProps {
@@ -52,6 +57,7 @@ interface LessonRunnerProps {
 
 type LessonPhase = "learn" | "quiz";
 type StepStatus = "answering" | "correct" | "wrong" | "completing" | "completed";
+type SpeakingMode = "idle" | "normal" | "slow";
 
 export function LessonRunner({
   lessonId,
@@ -77,14 +83,18 @@ export function LessonRunner({
   const [reward, setReward] = useState<CompleteLessonResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Browser Web Speech API states (TTS + SpeechRecognition)
-  const [ttsAvailable, setTtsAvailable] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  // Audio playback & SpeechRecognition states
+  const [speakingMode, setSpeakingMode] = useState<SpeakingMode>("idle");
   const [micAvailable, setMicAvailable] = useState(false);
   const [isListening, setIsListening] = useState(false);
-  const [micHint, setMicHint] = useState<string | null>(null);
+  const [micMessage, setMicMessage] = useState<{
+    text: string;
+    needsExternalBrowser?: boolean;
+  } | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const gotSpeechResultRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const continueBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -95,7 +105,6 @@ export function LessonRunner({
   );
 
   useEffect(() => {
-    setTtsAvailable(isSpeechSynthesisSupported());
     setMicAvailable(Boolean(getSpeechRecognitionConstructor()));
 
     return () => {
@@ -116,21 +125,31 @@ export function LessonRunner({
 
   function stopMicListening() {
     if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        recognitionRef.current.abort();
-      }
+      const active = recognitionRef.current;
       recognitionRef.current = null;
+      try {
+        active.stop();
+      } catch {
+        active.abort();
+      }
     }
     setIsListening(false);
   }
 
-  function handleSpeakTarget(text: string) {
+  function handleSpeakTarget(text: string, slow = false) {
     stopMicListening();
+    const targetMode: SpeakingMode = slow ? "slow" : "normal";
+
+    if (speakingMode === targetMode) {
+      stopSpeaking();
+      setSpeakingMode("idle");
+      return;
+    }
+
     speakPhrase(text, language, {
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false),
+      slow,
+      onStart: () => setSpeakingMode(targetMode),
+      onEnd: () => setSpeakingMode("idle"),
     });
   }
 
@@ -145,8 +164,14 @@ export function LessonRunner({
     const SpeechRecognitionCtor = getSpeechRecognitionConstructor();
     if (!SpeechRecognitionCtor) return;
 
-    stopSpeaking();
-    setMicHint(null);
+    // Only stop our HTML5 <audio> player if currently playing
+    if (speakingMode !== "idle") {
+      stopSpeaking();
+      setSpeakingMode("idle");
+    }
+
+    setMicMessage(null);
+    gotSpeechResultRef.current = false;
 
     try {
       const recognition = new SpeechRecognitionCtor();
@@ -166,36 +191,78 @@ export function LessonRunner({
         }
         const cleaned = transcript
           .trim()
-          .replace(/[。！？.!?]+$/g, "")
+          .replace(/[。！？.!?，,]+$/g, "")
           .trim();
         if (cleaned) {
+          gotSpeechResultRef.current = true;
           setUserAnswer(cleaned);
+          setMicMessage(null);
         }
       };
 
       recognition.onerror = (event) => {
-        if (event.error === "not-allowed") {
-          setMicHint("Microphone permission was blocked by the browser.");
-        } else if (event.error !== "aborted" && event.error !== "no-speech") {
-          setMicHint("Could not catch that—try speaking again or typing.");
-        }
         setIsListening(false);
+        recognitionRef.current = null;
+
+        if (
+          event.error === "network" ||
+          event.error === "service-not-allowed"
+        ) {
+          setMicMessage({
+            text: "Voice recognition is blocked inside embedded preview browsers. Open this app in Chrome, Edge, or Safari to use your microphone.",
+            needsExternalBrowser: true,
+          });
+        } else if (event.error === "not-allowed") {
+          setMicMessage({
+            text: "Microphone permission is blocked. Allow microphone access in your browser address bar.",
+            needsExternalBrowser: true,
+          });
+        } else if (event.error === "audio-capture") {
+          setMicMessage({
+            text: "No microphone detected. Check that your mic is plugged in and unmuted.",
+          });
+        } else if (event.error === "no-speech") {
+          setMicMessage({
+            text: "Didn't hear anything — tap the mic and speak clearly right away.",
+          });
+        } else if (event.error !== "aborted") {
+          setMicMessage({
+            text: "Could not transcribe speech — try again or type your answer.",
+          });
+        }
       };
 
       recognition.onend = () => {
         setIsListening(false);
         recognitionRef.current = null;
+        inputRef.current?.focus();
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
       setIsListening(false);
+      setMicMessage({
+        text: "Voice recognition could not start in this browser. Open in Chrome, Edge, or Safari.",
+        needsExternalBrowser: true,
+      });
+    }
+  }
+
+  async function handleCopyAppLink() {
+    if (typeof window === "undefined") return;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2500);
+    } catch {
+      // Ignore clipboard failure
     }
   }
 
   function handleNextStudyCard() {
     stopSpeaking();
+    setSpeakingMode("idle");
     if (learnIndex + 1 < flashcards.length) {
       const nextIdx = learnIndex + 1;
       setLearnIndex(nextIdx);
@@ -207,6 +274,7 @@ export function LessonRunner({
 
   function handlePrevStudyCard() {
     stopSpeaking();
+    setSpeakingMode("idle");
     if (learnIndex > 0) {
       setLearnIndex((prev) => prev - 1);
     }
@@ -214,6 +282,7 @@ export function LessonRunner({
 
   function handleStartQuiz() {
     stopSpeaking();
+    setSpeakingMode("idle");
     setPhase("quiz");
   }
 
@@ -221,6 +290,7 @@ export function LessonRunner({
     if (status !== "answering" || !userAnswer.trim()) return;
 
     stopMicListening();
+    setMicMessage(null);
     const trimmedAnswer = userAnswer.trim();
     const evaluation = evaluateAnswer(
       trimmedAnswer,
@@ -254,8 +324,9 @@ export function LessonRunner({
     if (status !== "correct" && status !== "wrong") return;
 
     stopSpeaking();
+    setSpeakingMode("idle");
     stopMicListening();
-    setMicHint(null);
+    setMicMessage(null);
 
     if (currentIndex + 1 < flashcards.length) {
       setCurrentIndex((prev) => prev + 1);
@@ -301,59 +372,75 @@ export function LessonRunner({
   // ==========================================
   if (status === "completed" && reward) {
     const finalScore = Math.round((correctCount / flashcards.length) * 100);
+    const levelInfo = getXpLevelInfo(reward.totalXp);
 
     return (
       <main className="flex flex-1 flex-col items-center justify-between p-6">
-        <div className="flex flex-1 flex-col items-center justify-center text-center">
-          <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-50 text-primary">
+        <div className="flex w-full flex-1 flex-col items-center justify-center text-center">
+          <div className="flex h-20 w-20 items-center justify-center rounded-3xl border-b-4 border-[#16A34A] bg-[#22C55E] text-white shadow-sm">
             <Trophy className="h-10 w-10" />
           </div>
 
-          <h1 className="mt-5 text-2xl font-bold tracking-tight">
+          <h1 className="mt-5 text-2xl font-extrabold tracking-tight">
             Lesson Complete!
           </h1>
-          <p className="mt-1 text-sm text-muted-foreground">{title}</p>
+          <p className="mt-1 text-sm font-medium text-muted-foreground">
+            {title} · {finalScore}% accuracy
+          </p>
 
-          <div className="mt-7 grid w-full grid-cols-2 gap-3">
-            <Card className="flex flex-col items-center p-4">
-              <div className="flex items-center gap-1.5 text-amber-600">
-                <Sparkles className="h-5 w-5 fill-amber-400 text-amber-500" />
-                <span className="text-xl font-extrabold">
+          <div className="mt-6 grid w-full grid-cols-2 gap-3">
+            <Card className="flex flex-col items-center border-2 border-amber-200 bg-amber-50/40 p-4">
+              <div className="flex items-center gap-1.5">
+                <XpBoltIcon className="h-6 w-5" />
+                <span className="text-xl font-extrabold tabular-nums text-[#E68A00]">
                   +{reward.xpEarned} XP
                 </span>
               </div>
-              <span className="mt-1 text-xs text-muted-foreground">
+              <span className="mt-1 text-xs font-semibold text-muted-foreground">
                 Total: {reward.totalXp} XP
               </span>
             </Card>
 
-            <Card className="flex flex-col items-center p-4">
-              <div className="flex items-center gap-1.5 text-orange-600">
-                <Flame className="h-5 w-5 fill-orange-500 text-orange-500" />
-                <span className="text-xl font-extrabold">
+            <Card className="flex flex-col items-center border-2 border-orange-200 bg-orange-50/40 p-4">
+              <div className="flex items-center gap-1.5">
+                <StreakFlameIcon active className="h-6 w-5" />
+                <span className="text-xl font-extrabold tabular-nums text-[#FF6200]">
                   {reward.currentStreak}
                 </span>
               </div>
-              <span className="mt-1 text-xs text-muted-foreground">
+              <span className="mt-1 text-xs font-semibold text-muted-foreground">
                 {reward.streakIncremented ? "Streak +1 today!" : "Day streak"}
               </span>
             </Card>
           </div>
 
-          <p className="mt-5 text-sm font-medium text-muted-foreground">
-            Accuracy: {finalScore}% ({correctCount} / {flashcards.length})
-          </p>
+          <Card className="mt-3 w-full border-2 p-4 text-left">
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span>
+                Level {levelInfo.level} · {levelInfo.title}
+              </span>
+              <span className="tabular-nums text-[#E68A00]">
+                {levelInfo.xpIntoLevel}/{levelInfo.xpForNextLevel} XP
+              </span>
+            </div>
+            <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-secondary p-0.5">
+              <div
+                className="h-full rounded-full bg-[#FFC800] transition-all"
+                style={{ width: `${Math.max(8, levelInfo.progressPercent)}%` }}
+              />
+            </div>
+          </Card>
         </div>
 
         <Button asChild size="lg" className="w-full">
-          <Link href="/">Back to Home</Link>
+          <Link href="/">Continue</Link>
         </Button>
       </main>
     );
   }
 
   // ==========================================
-  // SCREEN 1: LEARN / LECTURE PHASE (VIDEO + STUDY CARDS + TTS)
+  // SCREEN 1: LEARN / LECTURE PHASE (VIDEO + STUDY CARDS + NATIVE AUDIO)
   // ==========================================
   if (phase === "learn") {
     const learnProgress = Math.round(
@@ -372,14 +459,14 @@ export function LessonRunner({
             href="/"
             aria-label="Exit lesson"
             onClick={() => stopSpeaking()}
-            className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <X className="h-5 w-5" />
           </Link>
 
           <Progress value={learnProgress} className="flex-1" />
 
-          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-primary">
+          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-[#16A34A]">
             Learn {learnIndex + 1}/{flashcards.length}
           </span>
         </header>
@@ -387,10 +474,10 @@ export function LessonRunner({
         <main className="flex flex-1 flex-col justify-between gap-4 p-4 pt-1">
           <div className="flex flex-col gap-4">
             <div>
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 {level} • {title}
               </span>
-              <h1 className="mt-0.5 text-base font-bold text-foreground">
+              <h1 className="mt-0.5 text-base font-extrabold text-foreground">
                 Watch &amp; Study Before Quizzing
               </h1>
             </div>
@@ -401,52 +488,78 @@ export function LessonRunner({
               endSec={clipEndSec}
             />
 
-            <Card className="flex flex-col gap-4 p-5">
+            <Card className="flex flex-col gap-4 border-2 p-5">
               <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <BookOpen className="h-3.5 w-3.5 text-primary" />
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  <BookOpen className="h-3.5 w-3.5 text-[#22C55E]" />
                   Phrase {learnIndex + 1} of {flashcards.length}
                 </span>
-
-                {ttsAvailable && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleSpeakTarget(studyCard.answer)}
-                    className={cn(
-                      "gap-1.5 rounded-full px-3",
-                      isSpeaking && "bg-emerald-100 text-emerald-800"
-                    )}
-                  >
-                    <Volume2
-                      className={cn(
-                        "h-4 w-4 text-primary",
-                        isSpeaking && "animate-pulse"
-                      )}
-                    />
-                    <span>{isSpeaking ? "Playing..." : "Listen"}</span>
-                  </Button>
-                )}
+                <span className="text-[11px] font-semibold text-muted-foreground">
+                  Tap audio to hear
+                </span>
               </div>
 
               <div className="py-1 text-center">
-                <p className="text-3xl font-bold tracking-tight text-foreground">
+                <p className="text-3xl font-extrabold tracking-tight text-foreground">
                   {studyCard.answer}
                 </p>
 
                 {pronunciationLabel && (
-                  <p className="mt-1.5 text-base font-medium text-primary">
+                  <p className="mt-1.5 text-base font-semibold text-[#16A34A]">
                     {pronunciationLabel}
                   </p>
                 )}
 
-                <div className="my-3.5 border-t border-border/70" />
+                {/* Tactile Duolingo-style Normal + Slow native audio buttons */}
+                <div className="mt-4 flex items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSpeakTarget(studyCard.answer, false)}
+                    className={cn(
+                      "inline-flex items-center gap-2 rounded-2xl border-2 border-b-4 px-4 py-2 text-xs font-extrabold transition-all active:translate-y-[2px] active:border-b-2",
+                      speakingMode === "normal"
+                        ? "border-[#0284C7] bg-[#0EA5E9] text-white"
+                        : "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100/80"
+                    )}
+                  >
+                    <Volume2
+                      className={cn(
+                        "h-4 w-4",
+                        speakingMode === "normal" && "animate-pulse"
+                      )}
+                    />
+                    <span>
+                      {speakingMode === "normal" ? "Playing..." : "Listen"}
+                    </span>
+                  </button>
 
-                <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => handleSpeakTarget(studyCard.answer, true)}
+                    title="Listen at slow beginner speed"
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-2xl border-2 border-b-4 px-3.5 py-2 text-xs font-extrabold transition-all active:translate-y-[2px] active:border-b-2",
+                      speakingMode === "slow"
+                        ? "border-[#0284C7] bg-[#0EA5E9] text-white"
+                        : "border-border bg-card text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+                    )}
+                  >
+                    <SlowTurtleIcon
+                      className={cn(
+                        "h-4 w-4",
+                        speakingMode === "slow" && "animate-pulse"
+                      )}
+                    />
+                    <span>Slow</span>
+                  </button>
+                </div>
+
+                <div className="my-4 border-t border-border/70" />
+
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                   Meaning
                 </p>
-                <p className="mt-0.5 text-lg font-semibold text-foreground">
+                <p className="mt-0.5 text-lg font-bold text-foreground">
                   {studyCard.prompt}
                 </p>
               </div>
@@ -478,7 +591,7 @@ export function LessonRunner({
                 <Button
                   type="button"
                   size="lg"
-                  variant={hasReviewedAll ? "secondary" : "default"}
+                  variant={hasReviewedAll ? "outline" : "default"}
                   onClick={handleNextStudyCard}
                   className="flex-1"
                 >
@@ -514,7 +627,7 @@ export function LessonRunner({
   }
 
   // ==========================================
-  // SCREEN 2: QUIZ PHASE (SMART MATCHING + MIC SPEAK BUTTON)
+  // SCREEN 2: QUIZ PHASE (SMART MATCHING + DOCKED DUOLINGO VOICE MIC)
   // ==========================================
   const answeredSteps =
     currentIndex +
@@ -538,7 +651,7 @@ export function LessonRunner({
             stopSpeaking();
             stopMicListening();
           }}
-          className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="rounded-xl p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <X className="h-5 w-5" />
         </Link>
@@ -551,12 +664,12 @@ export function LessonRunner({
             stopMicListening();
             setPhase("learn");
           }}
-          className="rounded-full bg-secondary px-2.5 py-1 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
+          className="rounded-xl bg-secondary px-2.5 py-1 text-xs font-bold text-muted-foreground transition-colors hover:text-foreground"
         >
           Study
         </button>
 
-        <span className="min-w-[2.5rem] text-right text-xs font-semibold text-muted-foreground">
+        <span className="min-w-[2.5rem] text-right text-xs font-bold tabular-nums text-muted-foreground">
           {currentIndex + 1}/{flashcards.length}
         </span>
       </header>
@@ -567,18 +680,18 @@ export function LessonRunner({
       >
         <div className="flex flex-col gap-5">
           <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               {level} • {title}
             </span>
-            <p className="mt-1 text-sm text-muted-foreground">
+            <p className="mt-1 text-sm font-medium text-muted-foreground">
               {hasOptions
                 ? "Select the correct translation"
                 : `Translate into ${language === "chinese" ? "Chinese" : "French"}`}
             </p>
           </div>
 
-          <Card className="flex min-h-[8.5rem] flex-col items-center justify-center p-6 text-center">
-            <p className="text-2xl font-bold tracking-tight text-foreground">
+          <Card className="flex min-h-[8.5rem] flex-col items-center justify-center border-2 p-6 text-center">
+            <p className="text-2xl font-extrabold tracking-tight text-foreground">
               {currentCard.prompt}
             </p>
           </Card>
@@ -601,10 +714,10 @@ export function LessonRunner({
                     disabled={status !== "answering"}
                     onClick={() => setUserAnswer(option)}
                     className={cn(
-                      "w-full rounded-xl border-2 px-4 py-3.5 text-left text-base font-medium transition-all",
+                      "w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-left text-base font-semibold transition-all",
                       status === "answering" &&
                         (isSelected
-                          ? "border-primary bg-emerald-50/70 text-foreground"
+                          ? "border-[#22C55E] bg-emerald-50/70 text-foreground"
                           : "border-border bg-card hover:bg-secondary/60"),
                       status !== "answering" &&
                         isSelected &&
@@ -632,44 +745,87 @@ export function LessonRunner({
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
-              <Input
-                ref={inputRef}
-                value={userAnswer}
-                onChange={(e) => setUserAnswer(e.target.value)}
-                disabled={status !== "answering"}
-                placeholder={inputPlaceholder}
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-              />
+              <div className="relative">
+                <Input
+                  ref={inputRef}
+                  value={userAnswer}
+                  onChange={(e) => setUserAnswer(e.target.value)}
+                  disabled={status !== "answering"}
+                  placeholder={
+                    isListening
+                      ? `Listening in ${language === "chinese" ? "Chinese" : "French"}...`
+                      : inputPlaceholder
+                  }
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={cn(
+                    "h-14 rounded-2xl border-2 text-base font-medium",
+                    micAvailable && "pr-14",
+                    isListening &&
+                      "border-[#0EA5E9] bg-sky-50/30 ring-2 ring-[#0EA5E9]/20"
+                  )}
+                />
 
-              {micAvailable && status === "answering" && (
-                <div className="flex flex-col items-center gap-1.5">
-                  <Button
+                {micAvailable && status === "answering" && (
+                  <button
                     type="button"
-                    variant={isListening ? "destructive" : "outline"}
-                    size="sm"
                     onClick={handleToggleMic}
-                    className="w-full gap-2 rounded-xl"
+                    aria-label={
+                      isListening
+                        ? "Stop voice input"
+                        : `Speak in ${language === "chinese" ? "Chinese" : "French"}`
+                    }
+                    title={
+                      isListening
+                        ? "Tap to stop listening"
+                        : `Speak in ${language === "chinese" ? "Chinese" : "French"}`
+                    }
+                    className={cn(
+                      "absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl transition-all",
+                      isListening
+                        ? "animate-pulse bg-[#EF4444] text-white shadow-sm"
+                        : "bg-sky-50 text-[#0284C7] hover:bg-sky-100"
+                    )}
                   >
                     {isListening ? (
-                      <>
-                        <MicOff className="h-4 w-4 animate-pulse" />
-                        <span>Listening... Tap to stop</span>
-                      </>
+                      <Square className="h-4 w-4 fill-current" />
                     ) : (
-                      <>
-                        <Mic className="h-4 w-4 text-primary" />
-                        <span>
-                          Speak in{" "}
-                          {language === "chinese" ? "Chinese" : "French"}
-                        </span>
-                      </>
+                      <Mic className="h-5 w-5" />
                     )}
-                  </Button>
+                  </button>
+                )}
+              </div>
 
-                  {micHint && (
-                    <p className="text-xs text-muted-foreground">{micHint}</p>
+              {isListening && (
+                <p className="flex items-center gap-2 px-1 text-xs font-semibold text-[#0284C7]">
+                  <span className="h-2 w-2 animate-ping rounded-full bg-[#0EA5E9]" />
+                  Speak now in {language === "chinese" ? "Mandarin" : "French"}{" "}
+                  — tap stop when finished
+                </p>
+              )}
+
+              {micMessage && (
+                <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
+                  <p className="leading-relaxed">{micMessage.text}</p>
+                  {micMessage.needsExternalBrowser && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAppLink()}
+                      className="inline-flex w-fit items-center gap-1.5 rounded-lg bg-card px-2.5 py-1.5 font-bold text-amber-900 shadow-sm transition-colors hover:bg-amber-100/60"
+                    >
+                      {copiedUrl ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+                          <span>Link copied! Paste in Chrome / Edge</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Copy link for Chrome / Edge</span>
+                        </>
+                      )}
+                    </button>
                   )}
                 </div>
               )}
@@ -681,45 +837,43 @@ export function LessonRunner({
           {status === "correct" && (
             <div
               role="status"
-              className="flex items-start justify-between gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900"
+              className="flex items-start justify-between gap-2.5 rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900"
             >
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#16A34A]" />
                 <div className="text-sm">
-                  <p className="font-semibold text-emerald-800">Correct!</p>
+                  <p className="font-extrabold text-emerald-800">Correct!</p>
                   {gentleTip && (
-                    <p className="mt-0.5 text-xs font-medium text-emerald-700">
+                    <p className="mt-0.5 text-xs font-semibold text-emerald-700">
                       {gentleTip}
                     </p>
                   )}
                 </div>
               </div>
 
-              {ttsAvailable && (
-                <button
-                  type="button"
-                  onClick={() => handleSpeakTarget(currentCard.answer)}
-                  aria-label="Listen to pronunciation"
-                  className="rounded-full p-1.5 text-emerald-700 transition-colors hover:bg-emerald-100"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleSpeakTarget(currentCard.answer, false)}
+                aria-label="Listen to pronunciation"
+                className="rounded-xl bg-emerald-100/80 p-2 text-emerald-800 transition-colors hover:bg-emerald-200/70"
+              >
+                <Volume2 className="h-4 w-4" />
+              </button>
             </div>
           )}
 
           {status === "wrong" && (
             <div
               role="alert"
-              className="flex items-start justify-between gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-red-700"
+              className="flex items-start justify-between gap-2.5 rounded-2xl border-2 border-red-200 bg-red-50 p-3.5 text-red-700"
             >
               <div className="flex items-start gap-2.5">
                 <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
                 <div className="text-sm">
-                  <p className="font-semibold text-red-700">Incorrect</p>
+                  <p className="font-extrabold text-red-700">Incorrect</p>
                   <p className="mt-0.5 text-red-600">
                     Correct answer:{" "}
-                    <span className="font-bold text-red-700">
+                    <span className="font-extrabold text-red-700">
                       {currentCard.answer}
                       {currentCard.pinyin ? ` (${currentCard.pinyin})` : ""}
                     </span>
@@ -727,21 +881,19 @@ export function LessonRunner({
                 </div>
               </div>
 
-              {ttsAvailable && (
-                <button
-                  type="button"
-                  onClick={() => handleSpeakTarget(currentCard.answer)}
-                  aria-label="Listen to correct pronunciation"
-                  className="rounded-full p-1.5 text-red-700 transition-colors hover:bg-red-100"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleSpeakTarget(currentCard.answer, false)}
+                aria-label="Listen to correct pronunciation"
+                className="rounded-xl bg-red-100/80 p-2 text-red-700 transition-colors hover:bg-red-200/70"
+              >
+                <Volume2 className="h-4 w-4" />
+              </button>
             </div>
           )}
 
           {errorMsg && (
-            <p className="text-center text-xs font-medium text-red-600">
+            <p className="text-center text-xs font-semibold text-red-600">
               {errorMsg}
             </p>
           )}
